@@ -1,0 +1,13 @@
+# SOTA tier: torch-based deep-learning components (Cellpose, Trackastra).
+# Installed separately from requirements.txt since they pull in one heavy
+# shared framework (torch) that the lightweight tier doesn't need.
+#
+# Install with: pip install -r requirements-sota.txt
+# (equivalent to: pip install -e .[sota])
+#
+# Note: installing this does not run any model — no weights are downloaded
+# until a CellposeSegmenter/TrackastraLinker instance actually calls
+# `.segment()`/`.link()` for the first time.
+torch
+cellpose
+trackastra

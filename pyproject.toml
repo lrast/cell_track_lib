@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cell_tracking"
+version = "0.1.0"
+description = "Swappable segmentation + tracking pipeline for the Biohub Cell Tracking During Development dataset."
+requires-python = ">=3.10"
+readme = "readme.md"
+dependencies = [
+    "zarr>=3",
+    "geff",
+    "networkx",
+    "numpy",
+    "pandas",
+    "scipy",
+    "scikit-image",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+# Lightweight classical/LAP/ILP tooling — CPU-only, no deep-learning framework.
+lightweight = [
+    "laptrack",
+    "motile",
+    "btrack",
+    "ultrack",
+    "traccuracy",
+    "py-ctcmetrics",
+]
+# Deep-learning "state of the art" tier — shares one heavy framework (torch)
+# across both tools instead of pulling in a second (tensorflow) for stardist.
+sota = [
+    "torch",
+    "cellpose",
+    "trackastra",
+]
+# Documented but not installed by default (see requirements-sota.txt / notes).
+stardist = ["stardist", "tensorflow"]
+napari = ["napari"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

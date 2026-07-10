@@ -1,0 +1,29 @@
+kaggle
+zarr>=3
+geff
+networkx
+numpy
+pandas
+matplotlib
+requests
+tqdm
+jupyter
+ipykernel
+Pillow
+
+# The cell_tracking package itself (editable install), plus its core deps
+# (scipy, scikit-image, ...). See pyproject.toml for the full dependency list.
+-e .
+
+# Lightweight tier: swappable tracking/metric components with no GPU/deep-learning
+# framework dependency. See notes/pipeline_basis.md for why each is here.
+laptrack
+motile
+btrack
+ultrack
+traccuracy
+py-ctcmetrics
+
+# SOTA tier (heavier): see requirements-sota.txt for torch-based components
+# (Cellpose, Trackastra), installed separately since they share one heavy
+# framework (torch) rather than being pulled in by default.
