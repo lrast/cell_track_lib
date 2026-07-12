@@ -24,7 +24,6 @@ from typing import Sequence
 
 import networkx as nx
 import numpy as np
-import napari
 
 from cell_tracking.types import Detections, TrackingGraph
 
@@ -248,6 +247,7 @@ def view_pipeline_output(
     Requires napari (`pip install -e .[napari]`); imported lazily so the rest
     of this module works without it.
     """
+    import napari
 
     viewer = viewer or napari.Viewer()
 
@@ -304,6 +304,7 @@ def view_pipeline_output(
             name="ground truth centroids",
             size=5,
             out_of_slice_display=False,
+            scale=point_scale,
             face_color="cyan",
             properties={"node_id": ground_truth.nodes["node_id"].to_numpy()},
         )

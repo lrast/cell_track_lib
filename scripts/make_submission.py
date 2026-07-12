@@ -18,15 +18,7 @@ from pathlib import Path
 
 from cell_tracking.data import DEFAULT_DATA_DIR
 from cell_tracking.pipeline import PipelineConfig, build_pipeline
-from cell_tracking.submission import build_submission, write_submission
-
-
-def discover_test_embryo_ids(data_dir: str | Path, split: str = "test") -> list[str]:
-    """Every embryo id with a downloaded `.zarr` store under `<data_dir>/<split>/`."""
-    split_dir = Path(data_dir) / split
-    if not split_dir.exists():
-        return []
-    return sorted(p.name.removesuffix(".zarr") for p in split_dir.glob("*.zarr"))
+from cell_tracking.submission import build_submission, discover_test_embryo_ids, write_submission
 
 
 def main() -> None:

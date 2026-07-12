@@ -49,3 +49,11 @@ def build_submission(
 def write_submission(df: pd.DataFrame, path: str | Path) -> None:
     """Write a `build_submission()` table to disk as the CSV Kaggle expects."""
     df.to_csv(path, index=False)
+
+
+def discover_test_embryo_ids(data_dir: str | Path, split: str = "test") -> list[str]:
+    """Every embryo id with a downloaded `.zarr` store under `<data_dir>/<split>/`."""
+    split_dir = Path(data_dir) / split
+    if not split_dir.exists():
+        return []
+    return sorted(p.name.removesuffix(".zarr") for p in split_dir.glob("*.zarr"))
