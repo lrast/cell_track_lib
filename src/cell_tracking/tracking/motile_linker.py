@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from cell_tracking.tracking.base import LINKERS, Linker
-from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, Detections, TrackingGraph
+from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, Detections, SegmentationHypotheses, TrackingGraph
 
 _INSTALL_HINT = "MotileLinker requires `motile`. Install with `pip install motile`."
 
@@ -42,11 +42,12 @@ class MotileLinker(Linker):
 
     def link(
         self,
-        detections_by_frame: list[Detections],
+        hypotheses: SegmentationHypotheses,
         *,
         scale_zyx: np.ndarray,
         volumes_by_frame: list[np.ndarray] | None = None,
     ) -> TrackingGraph:
+        detections_by_frame = self.primary_detections(hypotheses)
         try:
             import motile
             from motile import constraints, costs

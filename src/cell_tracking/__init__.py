@@ -1,7 +1,7 @@
 from cell_tracking.data import EmbryoMovie
-from cell_tracking.pipeline import ComposedPipeline, PipelineConfig, TrackingPipeline, build_pipeline
+from cell_tracking.pipeline import Pipeline, PipelineConfig, TrackingPipeline, build_pipeline
 from cell_tracking.submission import build_submission, write_submission
-from cell_tracking.types import Detections, TrackingGraph
+from cell_tracking.types import Detections, SegmentationHypotheses, TrackingGraph
 from cell_tracking.viz import (
     detections_to_napari_labels,
     detections_to_napari_points,
@@ -13,9 +13,10 @@ from cell_tracking.viz import (
 __all__ = [
     "EmbryoMovie",
     "Detections",
+    "SegmentationHypotheses",
     "TrackingGraph",
     "TrackingPipeline",
-    "ComposedPipeline",
+    "Pipeline",
     "PipelineConfig",
     "build_pipeline",
     "build_submission",

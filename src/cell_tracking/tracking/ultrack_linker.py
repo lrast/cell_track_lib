@@ -2,8 +2,7 @@
 
 Ultrack evaluates multiple candidate segmentations and solves tracking as a
 single ILP, picking per-frame which segmentation hypothesis is temporally
-consistent. This module wraps that workflow behind the same `TrackingPipeline`
-contract as `ComposedPipeline`, but without going through `Segmenter`/`Linker`.
+consistent. Registered as the default linker for multi-hypothesis pipelines.
 
 Install with: `pip install -e .[lightweight]` (or `pip install ultrack`).
 """
@@ -13,18 +12,16 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 import pandas as pd
 
-from cell_tracking.data import EmbryoMovie
-from cell_tracking.pipeline import TrackingPipeline
-from cell_tracking.segmentation.base import Segmenter
-from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, TrackingGraph
+from cell_tracking.tracking.base import LINKERS, Linker
+from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, SegmentationHypotheses, TrackingGraph
 
 _INSTALL_HINT = (
-    "UltrackPipeline requires `ultrack`. Install with "
+    "UltrackLinker requires `ultrack`. Install with "
     "`pip install -e .[lightweight]` (or `pip install ultrack`)."
 )
 
@@ -32,12 +29,11 @@ NO_PARENT = -1
 
 
 @dataclass
-class UltrackPipelineConfig:
+class UltrackLinkerConfig:
     """Knobs forwarded into `ultrack.config.MainConfig` and `ultrack.track()`."""
 
-    working_dir: Path | None = None  # None => fresh auto-cleaned temp dir per `run()`
+    working_dir: Path | None = None  # None => fresh auto-cleaned temp dir per `link()`
     sigma: float | Sequence[float] | None = None
-    mask_radius_vox: float = 3.0
     use_images: bool = False
     n_workers: int = 1
     overwrite: Literal["all", "links", "solutions", "none", True, False] = "all"
@@ -46,26 +42,12 @@ class UltrackPipelineConfig:
     tracking_kwargs: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
-class UltrackPipelineCliConfig:
-    """Names + constructor kwargs for building an `UltrackPipeline` from CLI flags."""
-
-    segmenters: list[str] = field(default_factory=lambda: ["blob"])
-    segmenter_kwargs: list[dict[str, Any]] = field(default_factory=list)
-    ultrack_kwargs: dict[str, Any] = field(default_factory=dict)
-
-
-def _padded_kwargs(names: Sequence[str], kwargs_list: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    padded = list(kwargs_list) + [{}] * max(0, len(names) - len(kwargs_list))
-    return padded[: len(names)]
-
-
 def _apply_subconfig_kwargs(target: object, kwargs: dict[str, Any]) -> None:
     for key, value in kwargs.items():
         setattr(target, key, value)
 
 
-def _build_main_config(cfg: UltrackPipelineConfig, working_dir: Path):
+def _build_main_config(cfg: UltrackLinkerConfig, working_dir: Path):
     try:
         from ultrack.config import MainConfig
     except ImportError as exc:
@@ -80,24 +62,6 @@ def _build_main_config(cfg: UltrackPipelineConfig, working_dir: Path):
     _apply_subconfig_kwargs(main_config.linking_config, cfg.linking_kwargs)
     _apply_subconfig_kwargs(main_config.tracking_config, cfg.tracking_kwargs)
     return main_config
-
-
-def _segmenter_label_stacks(
-    segmenters: Sequence[Segmenter],
-    volumes: list[np.ndarray],
-    *,
-    scale_zyx: np.ndarray,
-    mask_radius_vox: float,
-) -> list[np.ndarray]:
-    shape = volumes[0].shape
-    stacks = []
-    for segmenter in segmenters:
-        labels_by_frame = [
-            det.label_image(shape, radius_vox=mask_radius_vox)
-            for det in (segmenter.segment(v, scale_zyx=scale_zyx) for v in volumes)
-        ]
-        stacks.append(np.stack(labels_by_frame, axis=0).astype(np.int32))
-    return stacks
 
 
 def _ultrack_solution_to_tracking_graph(tracks_df: pd.DataFrame) -> TrackingGraph:
@@ -121,41 +85,43 @@ def _ultrack_solution_to_tracking_graph(tracks_df: pd.DataFrame) -> TrackingGrap
     return TrackingGraph(nodes=nodes, edges=edges)
 
 
-class UltrackPipeline(TrackingPipeline):
-    """Feed one or more `Segmenter` hypotheses into Ultrack and return a `TrackingGraph`."""
+@LINKERS.register("ultrack")
+class UltrackLinker(Linker):
+    """Joint segmentation-selection + lineage ILP over one or more label stacks."""
 
-    def __init__(
+    max_hypotheses: ClassVar[int | None] = None
+    needs_label_stacks: ClassVar[bool] = True
+
+    def __init__(self, config: UltrackLinkerConfig | None = None, **overrides) -> None:
+        self.config = config or UltrackLinkerConfig(**overrides)
+
+    def link(
         self,
-        segmenters: Segmenter | Sequence[Segmenter],
-        config: UltrackPipelineConfig | None = None,
-        **overrides,
-    ) -> None:
-        if isinstance(segmenters, Segmenter):
-            self.segmenters: list[Segmenter] = [segmenters]
-        else:
-            self.segmenters = list(segmenters)
-        if not self.segmenters:
-            raise ValueError("UltrackPipeline requires at least one segmenter")
-        self.config = config or UltrackPipelineConfig(**overrides)
-
-    def run(self, movie: EmbryoMovie, *, t_max: int | None = None) -> TrackingGraph:
+        hypotheses: SegmentationHypotheses,
+        *,
+        scale_zyx: np.ndarray,
+        volumes_by_frame: list[np.ndarray] | None = None,
+    ) -> TrackingGraph:
         try:
             import ultrack
         except ImportError as exc:
             raise ImportError(_INSTALL_HINT) from exc
 
-        cfg = self.config
-        volumes = list(movie.frames(t_max))
-        if not volumes:
+        if hypotheses.label_stacks is None:
+            raise ValueError(
+                "UltrackLinker requires label stacks; the pipeline should build them "
+                "via SegmentationHypotheses.with_label_stacks() before calling link()"
+            )
+        if not hypotheses.label_stacks:
             return TrackingGraph(nodes=pd.DataFrame(columns=NODE_COLUMNS))
 
-        label_stacks = _segmenter_label_stacks(
-            self.segmenters,
-            volumes,
-            scale_zyx=movie.scale_zyx,
-            mask_radius_vox=cfg.mask_radius_vox,
-        )
-        labels_input = label_stacks[0] if len(label_stacks) == 1 else label_stacks
+        cfg = self.config
+        label_stacks = hypotheses.label_stacks
+        if len(label_stacks) == 1:
+            labels_input = np.ascontiguousarray(label_stacks[0].copy())
+        else:
+            labels_input = [np.ascontiguousarray(stack.copy()) for stack in label_stacks]
+        volumes = volumes_by_frame or []
 
         if cfg.working_dir is not None:
             main_config = _build_main_config(cfg, cfg.working_dir)
@@ -164,7 +130,7 @@ class UltrackPipeline(TrackingPipeline):
                 labels=labels_input,
                 sigma=cfg.sigma,
                 images=volumes if cfg.use_images else (),
-                scale=movie.scale_zyx.tolist(),
+                scale=scale_zyx.tolist(),
                 overwrite=cfg.overwrite,
             )
             tracks_df, _graph = ultrack.to_tracks_layer(
@@ -179,21 +145,10 @@ class UltrackPipeline(TrackingPipeline):
                 labels=labels_input,
                 sigma=cfg.sigma,
                 images=volumes if cfg.use_images else (),
-                scale=movie.scale_zyx.tolist(),
+                scale=scale_zyx.tolist(),
                 overwrite=cfg.overwrite,
             )
             tracks_df, _graph = ultrack.to_tracks_layer(
                 main_config, include_parents=True, include_node_ids=True
             )
             return _ultrack_solution_to_tracking_graph(tracks_df)
-
-
-def build_ultrack_pipeline(config: UltrackPipelineCliConfig) -> UltrackPipeline:
-    """Build an `UltrackPipeline` from registered segmenter names + kwargs."""
-    from cell_tracking.segmentation import SEGMENTERS
-
-    segmenters = [
-        SEGMENTERS.create(name, **kwargs)
-        for name, kwargs in zip(config.segmenters, _padded_kwargs(config.segmenters, config.segmenter_kwargs))
-    ]
-    return UltrackPipeline(segmenters, UltrackPipelineConfig(**config.ultrack_kwargs))

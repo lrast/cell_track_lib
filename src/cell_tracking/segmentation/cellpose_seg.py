@@ -6,12 +6,6 @@ on `torch`, so the import is lazy: the module loads fine even if the SOTA
 extras aren't installed, and only errors when you actually try to use it.
 
 Install with: `pip install -r requirements-sota.txt` (or `pip install -e .[sota]`).
-
-Future option (not wired up yet): once the lightweight-tier `UltrackPipeline`
-exists, it could take `CellposeSegmenter` as its candidate segmenter instead
-of the classical `blob` detector, the same way `notes/pipeline_basis.md`
-describes feeding Ultrack multiple Cellpose parameter settings as
-segmentation hypotheses.
 """
 from __future__ import annotations
 

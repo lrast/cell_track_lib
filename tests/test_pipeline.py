@@ -1,4 +1,4 @@
-"""Tests for `ComposedPipeline`'s substeps and their napari-ready conversions.
+"""Tests for `Pipeline`'s substeps and their napari-ready conversions.
 
 Uses the dependency-light `blob` segmenter + `hungarian` linker (both core
 dependencies, no torch/tensorflow) on a small synthetic movie, so these run
@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from cell_tracking.data import EmbryoMovie
-from cell_tracking.pipeline import ComposedPipeline
-from cell_tracking.segmentation.blob import ClassicalBlobDetector
+from cell_tracking.pipeline import Pipeline, PipelineConfig, build_pipeline
+from cell_tracking.segmentation.blob import BlobDetectorConfig, ClassicalBlobDetector
 from cell_tracking.tracking.hungarian import HungarianLinker
+from cell_tracking.tracking.ultrack_linker import UltrackLinker
 from cell_tracking.types import Detections, TrackingGraph
 from cell_tracking.viz import (
     detections_to_napari_labels,
@@ -22,39 +22,22 @@ from cell_tracking.viz import (
     tracking_graph_to_napari_tracks,
 )
 
+from tests.conftest import ultrack_integration_available
 
-def _blob(shape: tuple[int, int, int], center: tuple[float, float, float], amplitude: float = 200.0):
-    zz, yy, xx = np.mgrid[0 : shape[0], 0 : shape[1], 0 : shape[2]]
-    dist2 = (zz - center[0]) ** 2 + (yy - center[1]) ** 2 + (xx - center[2]) ** 2
-    return amplitude * np.exp(-dist2 / (2 * 2.0**2))
-
-
-@pytest.fixture
-def synthetic_movie() -> EmbryoMovie:
-    """A `(T=3, Z=12, Y=32, X=32)` movie with two nuclei drifting in +x."""
-    shape = (12, 32, 32)
-    starts = [(6.0, 8.0, 8.0), (6.0, 24.0, 8.0)]
-    velocity = (0.0, 0.0, 3.0)
-
-    frames = []
-    for t in range(3):
-        volume = np.zeros(shape, dtype=np.float32)
-        for start in starts:
-            center = tuple(s + v * t for s, v in zip(start, velocity))
-            volume += _blob(shape, center)
-        frames.append(volume)
-    array = np.stack(frames, axis=0)
-
-    return EmbryoMovie(embryo_id="synthetic", array=array, scale_zyx=np.array([2.0, 1.0, 1.0]))
+_ultrack_skip = pytest.mark.skipif(
+    not ultrack_integration_available(),
+    reason="ultrack ILP integration unavailable in this environment",
+)
 
 
 @pytest.fixture
-def pipeline() -> ComposedPipeline:
-    return ComposedPipeline(segmenter=ClassicalBlobDetector(), linker=HungarianLinker())
+def pipeline() -> Pipeline:
+    return Pipeline(ClassicalBlobDetector(), linker=HungarianLinker())
 
 
 def test_segment_returns_one_detections_per_frame(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
+    hypotheses = pipeline.segment(synthetic_movie)
+    detections = hypotheses.primary()
 
     assert len(detections) == synthetic_movie.n_frames
     assert all(isinstance(d, Detections) for d in detections)
@@ -63,14 +46,15 @@ def test_segment_returns_one_detections_per_frame(pipeline, synthetic_movie):
 
 
 def test_segment_respects_t_max(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie, t_max=2)
-    assert len(detections) == 2
+    hypotheses = pipeline.segment(synthetic_movie, t_max=2)
+    assert len(hypotheses.primary()) == 2
 
 
 def test_link_produces_tracking_graph(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
-    graph = pipeline.link(detections, synthetic_movie)
+    hypotheses = pipeline.segment(synthetic_movie)
+    graph = pipeline.link(hypotheses, synthetic_movie)
 
+    detections = hypotheses.primary()
     assert isinstance(graph, TrackingGraph)
     assert graph.n_nodes == sum(len(d) for d in detections)
     # Two drifting nuclei, 3 frames -> 2 edges per consecutive frame pair.
@@ -78,9 +62,51 @@ def test_link_produces_tracking_graph(pipeline, synthetic_movie):
 
 
 def test_link_rejects_mismatched_frame_count(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie, t_max=2)
+    hypotheses = pipeline.segment(synthetic_movie, t_max=2)
     with pytest.raises(ValueError, match="frame"):
-        pipeline.link(detections, synthetic_movie, t_max=3)
+        pipeline.link(hypotheses, synthetic_movie, t_max=3)
+
+
+def test_pipeline_rejects_multi_segmenter_with_hungarian():
+    with pytest.raises(ValueError, match="HungarianLinker accepts at most 1"):
+        Pipeline([ClassicalBlobDetector(), ClassicalBlobDetector()], linker=HungarianLinker())
+
+
+def test_build_pipeline_ultrack():
+    pipeline = build_pipeline(PipelineConfig(segmenters=["blob"], linker="ultrack"))
+    assert isinstance(pipeline, Pipeline)
+    assert len(pipeline.segmenters) == 1
+    assert isinstance(pipeline.linker, UltrackLinker)
+
+
+def test_build_pipeline_rejects_multi_segmenter_with_hungarian():
+    with pytest.raises(ValueError, match="HungarianLinker accepts at most 1"):
+        build_pipeline(PipelineConfig(segmenters=["blob", "blob"], linker="hungarian"))
+
+
+@_ultrack_skip
+def test_ultrack_single_hypothesis(synthetic_movie):
+    pipeline = Pipeline(ClassicalBlobDetector(), linker=UltrackLinker())
+    graph = pipeline.run(synthetic_movie)
+
+    assert isinstance(graph, TrackingGraph)
+    assert graph.n_nodes >= 4
+    assert graph.n_edges >= 2
+    assert set(graph.nodes["t"]) <= {0, 1, 2}
+
+
+@_ultrack_skip
+def test_ultrack_multi_hypothesis(synthetic_movie):
+    segmenters = [
+        ClassicalBlobDetector(),
+        ClassicalBlobDetector(BlobDetectorConfig(xy_downsample=2)),
+    ]
+    pipeline = Pipeline(segmenters, linker=UltrackLinker())
+    graph = pipeline.run(synthetic_movie)
+
+    assert isinstance(graph, TrackingGraph)
+    assert graph.n_nodes >= 4
+    assert graph.n_edges >= 2
 
 
 def test_competition_outputs_defaults_dataset_to_embryo_id(pipeline, synthetic_movie):
@@ -118,8 +144,8 @@ def test_competition_outputs_has_one_node_block_and_one_edge_block(pipeline, syn
 
 
 def test_run_matches_segment_then_link(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
-    via_substeps = pipeline.link(detections, synthetic_movie)
+    hypotheses = pipeline.segment(synthetic_movie)
+    via_substeps = pipeline.link(hypotheses, synthetic_movie)
     via_run = pipeline.run(synthetic_movie)
 
     pd_testing_cols = ["node_id", "t", "z", "y", "x"]
@@ -128,7 +154,7 @@ def test_run_matches_segment_then_link(pipeline, synthetic_movie):
 
 
 def test_detections_to_napari_points_shape(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
+    detections = pipeline.segment(synthetic_movie).primary()
     points = detections_to_napari_points(detections)
 
     n_total = sum(len(d) for d in detections)
@@ -145,7 +171,7 @@ def test_detections_to_napari_points_empty():
 
 def test_detections_to_napari_labels_none_for_point_only_detections(pipeline, synthetic_movie):
     # ClassicalBlobDetector never sets `labels`.
-    detections = pipeline.segment(synthetic_movie)
+    detections = pipeline.segment(synthetic_movie).primary()
     assert detections_to_napari_labels(detections) is None
 
 
@@ -197,8 +223,8 @@ def test_detections_from_labels_empty():
 
 
 def test_tracking_graph_to_napari_points_shape(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
-    graph = pipeline.link(detections, synthetic_movie)
+    hypotheses = pipeline.segment(synthetic_movie)
+    graph = pipeline.link(hypotheses, synthetic_movie)
 
     points = tracking_graph_to_napari_points(graph)
 
@@ -212,8 +238,8 @@ def test_tracking_graph_to_napari_points_empty():
 
 
 def test_tracking_graph_to_napari_tracks_no_division(pipeline, synthetic_movie):
-    detections = pipeline.segment(synthetic_movie)
-    graph = pipeline.link(detections, synthetic_movie)
+    hypotheses = pipeline.segment(synthetic_movie)
+    graph = pipeline.link(hypotheses, synthetic_movie)
 
     data, track_graph = tracking_graph_to_napari_tracks(graph)
 

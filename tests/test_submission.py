@@ -7,51 +7,30 @@ monkeypatched so these run without any real dataset.
 """
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import pytest
 
 import cell_tracking.submission as submission_mod
 from cell_tracking.data import EmbryoMovie
-from cell_tracking.joint.ultrack_pipeline import UltrackPipeline, build_ultrack_pipeline, UltrackPipelineCliConfig
-from cell_tracking.pipeline import ComposedPipeline
+from cell_tracking.pipeline import Pipeline
 from cell_tracking.segmentation.blob import ClassicalBlobDetector
 from cell_tracking.submission import SUBMISSION_COLUMNS, build_submission, write_submission
 from cell_tracking.tracking.hungarian import HungarianLinker
 
-
-def _blob(shape: tuple[int, int, int], center: tuple[float, float, float], amplitude: float = 200.0):
-    zz, yy, xx = np.mgrid[0 : shape[0], 0 : shape[1], 0 : shape[2]]
-    dist2 = (zz - center[0]) ** 2 + (yy - center[1]) ** 2 + (xx - center[2]) ** 2
-    return amplitude * np.exp(-dist2 / (2 * 2.0**2))
-
-
-def _make_movie(embryo_id: str, n_starts: int) -> EmbryoMovie:
-    """A `(T=3, Z=12, Y=32, X=32)` movie with `n_starts` nuclei drifting in +x."""
-    shape = (12, 32, 32)
-    starts = [(6.0, 8.0 + 8.0 * i, 8.0) for i in range(n_starts)]
-    velocity = (0.0, 0.0, 3.0)
-
-    frames = []
-    for t in range(3):
-        volume = np.zeros(shape, dtype=np.float32)
-        for start in starts:
-            center = tuple(s + v * t for s, v in zip(start, velocity))
-            volume += _blob(shape, center)
-        frames.append(volume)
-    array = np.stack(frames, axis=0)
-
-    return EmbryoMovie(embryo_id=embryo_id, array=array, scale_zyx=np.array([2.0, 1.0, 1.0]))
+from tests.conftest import make_synthetic_movie
 
 
 @pytest.fixture
-def pipeline() -> ComposedPipeline:
-    return ComposedPipeline(segmenter=ClassicalBlobDetector(), linker=HungarianLinker())
+def pipeline() -> Pipeline:
+    return Pipeline(ClassicalBlobDetector(), linker=HungarianLinker())
 
 
 @pytest.fixture
 def movies_by_id() -> dict[str, EmbryoMovie]:
-    return {"embryo_a": _make_movie("embryo_a", n_starts=2), "embryo_b": _make_movie("embryo_b", n_starts=3)}
+    return {
+        "embryo_a": make_synthetic_movie("embryo_a", n_starts=2),
+        "embryo_b": make_synthetic_movie("embryo_b", n_starts=3),
+    }
 
 
 @pytest.fixture
@@ -122,14 +101,3 @@ def test_write_submission_round_trips_to_csv(tmp_path, pipeline, movies_by_id, p
 
     assert list(reloaded.columns) == SUBMISSION_COLUMNS
     assert len(reloaded) == len(submission)
-
-
-def test_build_submission_ultrack_pipeline(movies_by_id, patched_load):
-    pipeline = build_ultrack_pipeline(UltrackPipelineCliConfig(segmenters=["blob"]))
-    assert isinstance(pipeline, UltrackPipeline)
-
-    submission = build_submission(pipeline, list(movies_by_id), t_max=2)
-
-    assert list(submission.columns) == SUBMISSION_COLUMNS
-    assert set(submission["dataset"]) == set(movies_by_id)
-    assert (submission["row_type"] == "node").sum() > 0

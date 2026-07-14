@@ -17,7 +17,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
 from cell_tracking.tracking.base import LINKERS, Linker
-from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, Detections, TrackingGraph
+from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, Detections, SegmentationHypotheses, TrackingGraph
 
 _GREEDY_FALLBACK_THRESHOLD = 4_000_000  # switch off exact LAP above this cost-matrix size
 
@@ -44,11 +44,12 @@ class HungarianLinker(Linker):
 
     def link(
         self,
-        detections_by_frame: list[Detections],
+        hypotheses: SegmentationHypotheses,
         *,
         scale_zyx: np.ndarray,
         volumes_by_frame: list[np.ndarray] | None = None,
     ) -> TrackingGraph:
+        detections_by_frame = self.primary_detections(hypotheses)
         cfg = self.config
         node_rows: list[dict] = []
         edge_rows: list[dict] = []

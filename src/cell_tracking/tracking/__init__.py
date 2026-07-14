@@ -16,5 +16,6 @@ from cell_tracking.tracking import laptrack_linker as _laptrack_linker  # noqa: 
 from cell_tracking.tracking import motile_linker as _motile_linker  # noqa: E402,F401
 from cell_tracking.tracking import btrack_linker as _btrack_linker  # noqa: E402,F401
 from cell_tracking.tracking import trackastra_linker as _trackastra_linker  # noqa: E402,F401
+from cell_tracking.tracking import ultrack_linker as _ultrack_linker  # noqa: E402,F401
 
 __all__ = ["LINKERS", "Linker"]

@@ -16,6 +16,7 @@ from cell_tracking.segmentation.cellpose_seg import CellposeConfig, CellposeSegm
 from cell_tracking.segmentation.stardist_seg import StarDistConfig, StarDistSegmenter
 from cell_tracking.tracking import LINKERS
 from cell_tracking.tracking.trackastra_linker import TrackastraLinker, TrackastraLinkerConfig
+from cell_tracking.tracking.ultrack_linker import UltrackLinker
 
 
 def test_cellpose_registered():
@@ -26,6 +27,11 @@ def test_cellpose_registered():
 def test_trackastra_registered():
     assert "trackastra" in LINKERS
     assert LINKERS.get("trackastra") is TrackastraLinker
+
+
+def test_ultrack_registered():
+    assert "ultrack" in LINKERS
+    assert LINKERS.get("ultrack") is UltrackLinker
 
 
 def test_stardist_registered():

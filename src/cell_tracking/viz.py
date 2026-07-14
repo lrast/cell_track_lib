@@ -1,6 +1,6 @@
 """Napari-ready conversions for pipeline substep outputs.
 
-`ComposedPipeline.segment()` and `.link()` (see `cell_tracking.pipeline`)
+`Pipeline.segment()` and `.link()` (see `cell_tracking.pipeline`)
 return the same `Detections`/`TrackingGraph` dataclasses used everywhere else
 in the pipeline, so intermediate results stay consistent with `.run()` and
 every metric/linker. The helpers here turn those into the plain arrays

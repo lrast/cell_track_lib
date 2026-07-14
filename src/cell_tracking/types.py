@@ -1,9 +1,10 @@
 """Data contracts shared by every pipeline stage.
 
-Keeping these two dataclasses small and stage-agnostic is what lets
-segmenters, linkers, joint pipelines, and metrics be swapped independently:
-as long as a component produces/consumes `Detections` and `TrackingGraph`,
-it slots into `cell_tracking.pipeline` without any other code changing.
+Keeping these dataclasses small and stage-agnostic is what lets
+segmenters, linkers, pipelines, and metrics be swapped independently:
+as long as a component produces/consumes `Detections`, `SegmentationHypotheses`,
+and `TrackingGraph`, it slots into `cell_tracking.pipeline` without any other
+code changing.
 """
 from __future__ import annotations
 
@@ -99,6 +100,59 @@ class Detections:
             voxels = voxels[in_bounds]
             labels[voxels[:, 0], voxels[:, 1], voxels[:, 2]] = i + 1
         return labels
+
+
+@dataclass
+class SegmentationHypotheses:
+    """Per-segmenter detection streams over time, optionally with label volumes.
+
+    The pipeline base always produces this structure: one ``list[Detections]``
+    per registered segmenter (index = hypothesis). Linkers declare how many
+    hypotheses they accept via ``Linker.max_hypotheses``; Ultrack consumes all
+    of them, while Hungarian/Trackastra use only the first.
+    """
+
+    detections_by_hypothesis: list[list[Detections]]
+    label_stacks: list[np.ndarray] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.detections_by_hypothesis:
+            raise ValueError("SegmentationHypotheses requires at least one hypothesis")
+
+    @property
+    def n_hypotheses(self) -> int:
+        return len(self.detections_by_hypothesis)
+
+    def primary(self) -> list[Detections]:
+        """The first (and often only) segmentation hypothesis."""
+        return self.detections_by_hypothesis[0]
+
+    def with_label_stacks(
+        self,
+        volumes: list[np.ndarray],
+        *,
+        mask_radius_vox: float,
+    ) -> SegmentationHypotheses:
+        """Return a copy with ``(T, Z, Y, X)`` label stacks built for each hypothesis."""
+        if self.label_stacks is not None:
+            return self
+        if not volumes:
+            return SegmentationHypotheses(
+                detections_by_hypothesis=self.detections_by_hypothesis,
+                label_stacks=[],
+            )
+
+        shape = volumes[0].shape
+        stacks = []
+        for detections_by_frame in self.detections_by_hypothesis:
+            labels_by_frame = [
+                det.label_image(shape, radius_vox=mask_radius_vox).copy() for det in detections_by_frame
+            ]
+            stacks.append(np.stack(labels_by_frame, axis=0).astype(np.int32, copy=False))
+        return SegmentationHypotheses(
+            detections_by_hypothesis=self.detections_by_hypothesis,
+            label_stacks=stacks,
+        )
 
 
 @dataclass

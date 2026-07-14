@@ -1,25 +1,22 @@
 """Orchestrates a full run: raw movie in, `TrackingGraph` out.
 
-Two swappable top-level pipelines share this one contract:
-- `ComposedPipeline` — segment every frame independently, then link across
-  time. Almost every tool in `notes/pipeline_basis.md` is either a
-  `Segmenter` or a `Linker` plugged in here.
-- `cell_tracking.joint.ultrack_pipeline.UltrackPipeline` — Ultrack solves
-  segmentation-selection and tracking jointly, so it implements
-  `TrackingPipeline` directly instead of going through `Segmenter`/`Linker`.
+The pipeline base owns one or more `Segmenter` instances (segmentation
+hypotheses) and delegates temporal linking to a swappable `Linker`.
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from cell_tracking.data import EmbryoMovie
 from cell_tracking.segmentation.base import Segmenter
 from cell_tracking.tracking.base import Linker
-from cell_tracking.types import Detections, TrackingGraph
+from cell_tracking.types import NODE_COLUMNS, SegmentationHypotheses, TrackingGraph
 
 
 class TrackingPipeline(ABC):
@@ -46,91 +43,131 @@ class TrackingPipeline(ABC):
         return graph.to_submission_rows(dataset if dataset is not None else movie.embryo_id)
 
 
-class ComposedPipeline(TrackingPipeline):
-    """The default pipeline: an independent `Segmenter` followed by a `Linker`.
+def _normalize_segmenters(segmenters: Segmenter | Sequence[Segmenter]) -> list[Segmenter]:
+    if isinstance(segmenters, Segmenter):
+        return [segmenters]
+    segmenter_list = list(segmenters)
+    if not segmenter_list:
+        raise ValueError("Pipeline requires at least one segmenter")
+    return segmenter_list
+
+
+def _validate_linker_for_segmenters(linker: Linker, n_segmenters: int) -> None:
+    max_hyp = linker.max_hypotheses
+    if max_hyp is not None and n_segmenters > max_hyp:
+        raise ValueError(
+            f"{type(linker).__name__} accepts at most {max_hyp} segmentation "
+            f"hypothesis/hypotheses, got {n_segmenters}"
+        )
+
+
+class Pipeline(TrackingPipeline):
+    """Multi-segmenter pipeline: run all segmenters, then link across time.
 
     `run()` is the end-to-end entry point, but `segment()` and `link()` are
     exposed separately so each substep's output can be inspected on its own
-    (e.g. checking the raw detections before linking them). Both stages'
-    outputs are, or convert directly into, plain arrays that
-    `cell_tracking.viz` can hand to napari:
-
-        detections = pipeline.segment(movie)
-        graph = pipeline.link(detections, movie)
-        cell_tracking.viz.view_pipeline_output(
-            movie=movie, detections_by_frame=detections, tracking_graph=graph
-        )
+    (e.g. checking raw detections before linking). For a single segmenter and
+    a geometric linker like Hungarian, `segment().primary()` is the familiar
+    per-frame `list[Detections]`.
     """
 
-    def __init__(self, segmenter: Segmenter, linker: Linker) -> None:
-        self.segmenter = segmenter
+    def __init__(
+        self,
+        segmenters: Segmenter | Sequence[Segmenter],
+        linker: Linker,
+        *,
+        mask_radius_vox: float = 3.0,
+    ) -> None:
+        self.segmenters = _normalize_segmenters(segmenters)
         self.linker = linker
+        self.mask_radius_vox = mask_radius_vox
+        _validate_linker_for_segmenters(linker, len(self.segmenters))
 
-    def segment(self, movie: EmbryoMovie, *, t_max: int | None = None) -> list[Detections]:
-        """Run just the segmentation stage: one `Detections` per frame.
+    def segment(self, movie: EmbryoMovie, *, t_max: int | None = None) -> SegmentationHypotheses:
+        """Run every segmenter on every frame; return all hypotheses."""
+        volumes = list(movie.frames(t_max))
+        return self._segment_volumes(volumes, scale_zyx=movie.scale_zyx)
 
-        The result stacks into an `(N, 4)` `(t, z, y, x)` point cloud (and, if
-        the segmenter produces masks, a `(T, Z, Y, X)` label volume) via
-        `cell_tracking.viz.detections_to_napari_points()` /
-        `detections_to_napari_labels()`.
-        """
-        return [self.segmenter.segment(v, scale_zyx=movie.scale_zyx) for v in movie.frames(t_max)]
+    def _segment_volumes(self, volumes: list[np.ndarray], *, scale_zyx: np.ndarray) -> SegmentationHypotheses:
+        if not volumes:
+            return SegmentationHypotheses(detections_by_hypothesis=[[] for _ in self.segmenters])
+
+        detections_by_hypothesis = [
+            [segmenter.segment(v, scale_zyx=scale_zyx) for v in volumes] for segmenter in self.segmenters
+        ]
+        return SegmentationHypotheses(detections_by_hypothesis=detections_by_hypothesis)
 
     def link(
         self,
-        detections_by_frame: list[Detections],
+        hypotheses: SegmentationHypotheses,
         movie: EmbryoMovie,
         *,
         t_max: int | None = None,
+        volumes: list[np.ndarray] | None = None,
     ) -> TrackingGraph:
-        """Run just the linking stage over already-computed `Detections`.
+        """Run the linker over already-computed segmentation hypotheses."""
+        frame_volumes = volumes if volumes is not None else list(movie.frames(t_max))
+        n_frames = len(frame_volumes)
+        for detections_by_frame in hypotheses.detections_by_hypothesis:
+            if len(detections_by_frame) != n_frames:
+                raise ValueError(
+                    f"movie has {n_frames} frame(s) but a hypothesis has "
+                    f"{len(detections_by_frame)}; pass the same movie/t_max used for segment()"
+                )
 
-        `movie` supplies `scale_zyx` and (for appearance-aware linkers like
-        Trackastra) the raw volumes; it must have the same number of frames
-        as `detections_by_frame`. The result converts into a napari Tracks
-        layer via `TrackingGraph.to_napari_tracks()` /
-        `cell_tracking.viz.tracking_graph_to_napari_tracks()`.
-        """
-        volumes = list(movie.frames(t_max))
-        if len(volumes) != len(detections_by_frame):
-            raise ValueError(
-                f"movie has {len(volumes)} frame(s) but detections_by_frame has "
-                f"{len(detections_by_frame)}; pass the same movie/t_max used for segment()"
+        linker = self.linker
+        if linker.needs_label_stacks:
+            hypotheses = hypotheses.with_label_stacks(
+                frame_volumes, mask_radius_vox=self.mask_radius_vox
             )
-        return self.linker.link(
-            detections_by_frame, scale_zyx=movie.scale_zyx, volumes_by_frame=volumes
+
+        return linker.link(
+            hypotheses, scale_zyx=movie.scale_zyx, volumes_by_frame=frame_volumes
         )
 
     def run(self, movie: EmbryoMovie, *, t_max: int | None = None) -> TrackingGraph:
-        # Reads each frame once (rather than delegating to segment() + link(),
-        # which would each read the movie independently) since `volumes` is
-        # shared between the segmentation and linking passes below.
         volumes = list(movie.frames(t_max))
-        detections = [self.segmenter.segment(v, scale_zyx=movie.scale_zyx) for v in volumes]
-        return self.linker.link(detections, scale_zyx=movie.scale_zyx, volumes_by_frame=volumes)
+        hypotheses = self._segment_volumes(volumes, scale_zyx=movie.scale_zyx)
+        if not volumes:
+            return TrackingGraph(nodes=pd.DataFrame(columns=NODE_COLUMNS))
+        return self.link(hypotheses, movie, volumes=volumes)
+
+
+def _padded_kwargs(names: Sequence[str], kwargs_list: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    padded = list(kwargs_list) + [{}] * max(0, len(names) - len(kwargs_list))
+    return padded[: len(names)]
 
 
 @dataclass
 class PipelineConfig:
-    """Names + constructor kwargs for building a `ComposedPipeline` by name.
+    """Names + constructor kwargs for building a `Pipeline` by name.
 
     Kept as plain strings/dicts (rather than importing every component's
     dataclass) so it can be built straight from CLI flags or a config file
     without this module depending on every optional tool.
     """
 
-    segmenter: str = "blob"
-    segmenter_kwargs: dict[str, Any] = field(default_factory=dict)
+    segmenters: list[str] = field(default_factory=lambda: ["blob"])
+    segmenter_kwargs: list[dict[str, Any]] = field(default_factory=list)
     linker: str = "hungarian"
     linker_kwargs: dict[str, Any] = field(default_factory=dict)
+    mask_radius_vox: float = 3.0
 
 
-def build_pipeline(config: PipelineConfig) -> ComposedPipeline:
+def build_pipeline(config: PipelineConfig) -> Pipeline:
     # Imported lazily so building a config object never requires every
     # optional segmenter/linker dependency to be importable.
     from cell_tracking.segmentation import SEGMENTERS
     from cell_tracking.tracking import LINKERS
 
-    segmenter = SEGMENTERS.create(config.segmenter, **config.segmenter_kwargs)
+    segmenters = [
+        SEGMENTERS.create(name, **kwargs)
+        for name, kwargs in zip(config.segmenters, _padded_kwargs(config.segmenters, config.segmenter_kwargs))
+    ]
     linker = LINKERS.create(config.linker, **config.linker_kwargs)
-    return ComposedPipeline(segmenter=segmenter, linker=linker)
+    _validate_linker_for_segmenters(linker, len(segmenters))
+    return Pipeline(
+        segmenters,
+        linker=linker,
+        mask_radius_vox=config.mask_radius_vox,
+    )

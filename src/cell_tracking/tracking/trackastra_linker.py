@@ -4,8 +4,7 @@
 learned linker, worth comparing against Ultrack/motile's ILP-based linking.
 Trackastra links *instance segmentation masks*, not raw points, so this
 wrapper rasterizes point-only detectors' output into small masks via
-`Detections.label_image()` — the same adapter used by the Ultrack joint
-pipeline — so any segmenter (classical blob detector included) can feed it.
+`Detections.label_image()` — the same adapter used by the Ultrack linker —
 
 Caveat: Trackastra's publicly released pretrained weights
 (https://github.com/weigertlab/trackastra-models) are all 2D. This wrapper
@@ -23,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from cell_tracking.tracking.base import LINKERS, Linker
-from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, Detections, TrackingGraph
+from cell_tracking.types import EDGE_COLUMNS, NODE_COLUMNS, SegmentationHypotheses, TrackingGraph
 
 _INSTALL_HINT = "TrackastraLinker requires `trackastra`. Install with `pip install trackastra`."
 
@@ -55,11 +54,12 @@ class TrackastraLinker(Linker):
 
     def link(
         self,
-        detections_by_frame: list[Detections],
+        hypotheses: SegmentationHypotheses,
         *,
         scale_zyx: np.ndarray,
         volumes_by_frame: list[np.ndarray] | None = None,
     ) -> TrackingGraph:
+        detections_by_frame = self.primary_detections(hypotheses)
         if volumes_by_frame is None:
             raise ValueError("TrackastraLinker needs the raw volumes (volumes_by_frame=...)")
 

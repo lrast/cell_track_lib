@@ -1,5 +1,15 @@
 # Cell tracking competition
 
+## Usage
+
+Build a competition submission with the unified `Pipeline` (segmenters + linker):
+
+```bash
+python scripts/make_submission.py --segmenter blob --linker hungarian
+python scripts/make_submission.py --segmenter blob --segmenter cellpose --linker ultrack
+python scripts/assemble_notebook.py --segmenter blob --linker hungarian
+```
+
 ## Install
 
 Core package (always installed):
