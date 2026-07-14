@@ -13,7 +13,9 @@ dependencies = [
     "geff",
     "networkx",
     "numpy",
-    "pandas",
+    # ultrack 0.7.2 crashes on pandas 3.x: copy-on-write makes Series arrays
+    # read-only, which breaks skimage's ArrayMap inside the ILP solver.
+    "pandas<3",
     "scipy",
     "scikit-image",
     "matplotlib",
@@ -36,8 +38,11 @@ sota = [
     "cellpose",
     "trackastra",
 ]
-# Documented but not installed by default (see requirements-sota.txt / notes).
-stardist = ["stardist", "tensorflow"]
+# Opt-in tier, not installed by default (see requirements-sota.txt / notes).
+# pyarrow>=22 works around a macOS crash: older pyarrow (pulled in by
+# ultrack/traccuracy above) and tensorflow>=2.20 bundle incompatible
+# protobuf/abseil builds that segfault if both get imported in one process.
+stardist = ["stardist", "tensorflow", "pyarrow>=22"]
 napari = ["napari"]
 dev = ["pytest"]
 

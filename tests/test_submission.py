@@ -13,6 +13,7 @@ import pytest
 
 import cell_tracking.submission as submission_mod
 from cell_tracking.data import EmbryoMovie
+from cell_tracking.joint.ultrack_pipeline import UltrackPipeline, build_ultrack_pipeline, UltrackPipelineCliConfig
 from cell_tracking.pipeline import ComposedPipeline
 from cell_tracking.segmentation.blob import ClassicalBlobDetector
 from cell_tracking.submission import SUBMISSION_COLUMNS, build_submission, write_submission
@@ -121,3 +122,14 @@ def test_write_submission_round_trips_to_csv(tmp_path, pipeline, movies_by_id, p
 
     assert list(reloaded.columns) == SUBMISSION_COLUMNS
     assert len(reloaded) == len(submission)
+
+
+def test_build_submission_ultrack_pipeline(movies_by_id, patched_load):
+    pipeline = build_ultrack_pipeline(UltrackPipelineCliConfig(segmenters=["blob"]))
+    assert isinstance(pipeline, UltrackPipeline)
+
+    submission = build_submission(pipeline, list(movies_by_id), t_max=2)
+
+    assert list(submission.columns) == SUBMISSION_COLUMNS
+    assert set(submission["dataset"]) == set(movies_by_id)
+    assert (submission["row_type"] == "node").sum() > 0

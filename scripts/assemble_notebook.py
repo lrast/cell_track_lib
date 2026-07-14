@@ -25,6 +25,8 @@ Usage:
     python scripts/assemble_notebook.py
     python scripts/assemble_notebook.py --segmenter cellpose --linker trackastra \\
         --out notebooks/submission_cellpose_trackastra.ipynb
+    python scripts/assemble_notebook.py --pipeline ultrack
+    python scripts/assemble_notebook.py --pipeline ultrack --segmenter blob --segmenter cellpose
     python scripts/assemble_notebook.py --include-metric proxy --include-viz
     python scripts/assemble_notebook.py --remote  # DATA_DIR -> the Kaggle input mount
 """
@@ -60,6 +62,7 @@ _INTERNAL_IMPORT_RE = re.compile(
 # inlining -- see the module docstring for why `pipeline.py` needs this.
 _EXCLUDE_SYMBOLS: dict[str, set[str]] = {
     "pipeline.py": {"PipelineConfig", "build_pipeline"},
+    "ultrack_pipeline.py": {"UltrackPipelineCliConfig", "build_ultrack_pipeline"},
 }
 
 # Always-included core modules, in dependency order (each only needs symbols
@@ -125,11 +128,21 @@ def resolve_component_file(kind: str, name: str) -> str:
     return str(abs_path.relative_to(SRC_ROOT))
 
 
+def _segmenter_names(args: argparse.Namespace) -> list[str]:
+    return args.segmenters or ["blob"]
+
+
 def build_module_list(args: argparse.Namespace) -> list[str]:
     modules = list(_CORE_MODULES)
-    modules += ["segmentation/base.py", resolve_component_file("segmenter", args.segmenter)]
-    modules += ["tracking/base.py", resolve_component_file("linker", args.linker)]
-    modules += ["pipeline.py", "submission.py"]
+    modules.append("segmentation/base.py")
+    for name in _segmenter_names(args):
+        modules.append(resolve_component_file("segmenter", name))
+    if args.pipeline == "composed":
+        modules += ["tracking/base.py", resolve_component_file("linker", args.linker)]
+    modules.append("pipeline.py")
+    if args.pipeline == "ultrack":
+        modules.append("joint/ultrack_pipeline.py")
+    modules.append("submission.py")
     if args.include_metric:
         modules += ["metrics/base.py", resolve_component_file("metric", args.include_metric)]
     return modules
@@ -137,6 +150,26 @@ def build_module_list(args: argparse.Namespace) -> list[str]:
 
 def _config_cell_source(args: argparse.Namespace) -> str:
     embryo_ids_literal = repr(args.embryo_ids) if args.embryo_ids else "None"
+    segmenters = _segmenter_names(args)
+    segmenter_kwargs_list = _padded_segmenter_kwargs(args)
+    pipeline_label = (
+        f"ultrack({'+'.join(segmenters)})"
+        if args.pipeline == "ultrack"
+        else f"{segmenters[0]}+{args.linker}"
+    )
+
+    if args.pipeline == "ultrack":
+        segmenter_config = f"""SEGMENTER_NAMES = {segmenters!r}
+SEGMENTER_KWARGS_LIST = {segmenter_kwargs_list!r}
+ULTRACK_KWARGS = {json.loads(args.ultrack_kwargs)!r}
+"""
+    else:
+        segmenter_config = f"""SEGMENTER_NAME = {segmenters[0]!r}
+SEGMENTER_KWARGS = {segmenter_kwargs_list[0]!r}
+LINKER_NAME = {args.linker!r}
+LINKER_KWARGS = {json.loads(args.linker_kwargs)!r}
+"""
+
     return f"""from pathlib import Path
 
 # Local repo layout by default; built with --remote for the competition's
@@ -151,14 +184,26 @@ OUT_CSV = {args.out_csv!r}
 # `scripts/make_submission.py`).
 EMBRYO_IDS = {embryo_ids_literal}
 
-SEGMENTER_NAME = {args.segmenter!r}
-SEGMENTER_KWARGS = {json.loads(args.segmenter_kwargs)!r}
-LINKER_NAME = {args.linker!r}
-LINKER_KWARGS = {json.loads(args.linker_kwargs)!r}
+PIPELINE_LABEL = {pipeline_label!r}
+{segmenter_config}"""
+
+
+def _padded_segmenter_kwargs(args: argparse.Namespace) -> list[dict]:
+    segmenters = _segmenter_names(args)
+    kwargs_list = [json.loads(k) for k in (args.segmenter_kwargs_list or [])]
+    padded = kwargs_list + [{}] * max(0, len(segmenters) - len(kwargs_list))
+    return padded[: len(segmenters)]
+
+
+def _build_pipeline_cell_source(args: argparse.Namespace) -> str:
+    if args.pipeline == "ultrack":
+        return """segmenters = [
+    SEGMENTERS.create(name, **kwargs)
+    for name, kwargs in zip(SEGMENTER_NAMES, SEGMENTER_KWARGS_LIST)
+]
+pipeline = UltrackPipeline(segmenters, UltrackPipelineConfig(**ULTRACK_KWARGS))
+print(pipeline.segmenters, pipeline.config)
 """
-
-
-def _build_pipeline_cell_source() -> str:
     return """pipeline = ComposedPipeline(
     segmenter=SEGMENTERS.create(SEGMENTER_NAME, **SEGMENTER_KWARGS),
     linker=LINKERS.create(LINKER_NAME, **LINKER_KWARGS),
@@ -247,7 +292,7 @@ if diagnostics_gt is not None:
         s=60, marker="x", color="yellow", linewidths=1.5,
         label=f"ground truth ({len(gt_at_t)})",
     )
-ax.set_title(f"t={t_shown}: {SEGMENTER_NAME}+{LINKER_NAME} predictions vs. ground truth")
+ax.set_title(f"t={t_shown}: {PIPELINE_LABEL} predictions vs. ground truth")
 ax.legend(loc="upper right")
 ax.axis("off")
 plt.show()
@@ -313,7 +358,17 @@ def _module_header_markdown(relative_path: str) -> str:
 
 def _intro_markdown(args: argparse.Namespace) -> str:
     metric_note = f", scored with `{args.include_metric}`" if args.include_metric else ""
-    return f"""# Assembled submission notebook: `{args.segmenter}` + `{args.linker}`
+    segmenters = _segmenter_names(args)
+    if args.pipeline == "ultrack":
+        pipeline_desc = f"Ultrack joint pipeline with `{', '.join(segmenters)}` segmentation hypothesis/hypotheses"
+        external_note = (
+            "\n\nRequires the external `ultrack` package (`pip install ultrack`; "
+            "see `pip install 'pandas<3'` if the ILP solver crashes on import)."
+        )
+    else:
+        pipeline_desc = f"`{segmenters[0]}` segmenter + `{args.linker}` linker"
+        external_note = ""
+    return f"""# Assembled submission notebook: {pipeline_desc}
 
 Generated by `scripts/assemble_notebook.py` -- do not hand-edit; re-run the
 script instead. This notebook is fully self-contained: every cell below is
@@ -321,7 +376,7 @@ inlined from `src/cell_tracking/`, flattened into notebook cells with no
 `import cell_tracking` anywhere, so it can be uploaded to Kaggle without the
 package being installed.
 
-Pipeline: `{args.segmenter}` segmenter + `{args.linker}` linker{metric_note}.
+Pipeline: {pipeline_desc}{metric_note}.{external_note}
 """
 
 
@@ -338,7 +393,7 @@ def build_notebook(args: argparse.Namespace) -> "nbf.NotebookNode":
     cells.append(nbf.v4.new_code_cell(_config_cell_source(args)))
 
     cells.append(nbf.v4.new_markdown_cell("## Build the pipeline"))
-    cells.append(nbf.v4.new_code_cell(_build_pipeline_cell_source()))
+    cells.append(nbf.v4.new_code_cell(_build_pipeline_cell_source(args)))
 
     if args.include_metric or args.include_viz:
         cells.append(
@@ -369,12 +424,35 @@ def build_notebook(args: argparse.Namespace) -> "nbf.NotebookNode":
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--segmenter", default="blob", help="Registered segmenter name")
     parser.add_argument(
-        "--segmenter-kwargs", default="{}", help="JSON dict of kwargs for the segmenter constructor"
+        "--pipeline",
+        default="composed",
+        choices=["composed", "ultrack"],
+        help="Top-level pipeline: composed (segmenter+linker) or ultrack (joint ILP)",
     )
-    parser.add_argument("--linker", default="hungarian", help="Registered linker name")
-    parser.add_argument("--linker-kwargs", default="{}", help="JSON dict of kwargs for the linker constructor")
+    parser.add_argument(
+        "--segmenter",
+        dest="segmenters",
+        action="append",
+        default=None,
+        help="Registered segmenter name (repeatable for ultrack multi-hypothesis; default: blob)",
+    )
+    parser.add_argument(
+        "--segmenter-kwargs",
+        dest="segmenter_kwargs_list",
+        action="append",
+        default=None,
+        help="JSON dict of kwargs for each --segmenter (repeatable; padded with {} if fewer than segmenters)",
+    )
+    parser.add_argument("--linker", default="hungarian", help="Registered linker name (composed pipeline only)")
+    parser.add_argument(
+        "--linker-kwargs", default="{}", help="JSON dict of kwargs for the linker (composed pipeline only)"
+    )
+    parser.add_argument(
+        "--ultrack-kwargs",
+        default="{}",
+        help='JSON dict forwarded to UltrackPipelineConfig (ultrack pipeline only, e.g. \'{"use_images": true}\')',
+    )
     parser.add_argument(
         "--include-metric",
         default=None,
@@ -416,14 +494,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--out",
         default=None,
-        help="Output .ipynb path (default: submission_notebooks/submission_<YYMMDD>_<segmenter>_<linker>.ipynb)",
+        help="Output .ipynb path (default: submission_notebooks/submission_<YYMMDD>_<pipeline>_<components>.ipynb)",
     )
     args = parser.parse_args(argv)
+    if args.pipeline == "composed" and args.segmenters and len(args.segmenters) != 1:
+        parser.error("composed pipeline accepts exactly one --segmenter (use --pipeline ultrack for multiple)")
+    if args.pipeline == "composed" and args.segmenter_kwargs_list and len(args.segmenter_kwargs_list) != 1:
+        parser.error("composed pipeline accepts at most one --segmenter-kwargs")
     if args.data_dir is None:
         args.data_dir = _KAGGLE_DATA_DIR if args.remote else "../data"
     if args.out is None:
         date_str = date.today().strftime("%y%m%d")
-        args.out = f"submission_notebooks/submission_{date_str}_{args.segmenter}_{args.linker}.ipynb"
+        segmenters = _segmenter_names(args)
+        if args.pipeline == "ultrack":
+            slug = "_".join(segmenters)
+            args.out = f"submission_notebooks/submission_{date_str}_ultrack_{slug}.ipynb"
+        else:
+            args.out = f"submission_notebooks/submission_{date_str}_{segmenters[0]}_{args.linker}.ipynb"
     return args
 
 

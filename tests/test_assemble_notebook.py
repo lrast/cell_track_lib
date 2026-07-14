@@ -40,6 +40,7 @@ matplotlib.use("Agg")  # headless test env -- the assembled notebook's viz cell 
 from cell_tracking.data import EmbryoMovie
 from cell_tracking.metrics.base import Metric
 from cell_tracking.pipeline import ComposedPipeline
+from cell_tracking.joint.ultrack_pipeline import UltrackPipeline, UltrackPipelineConfig
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPT_PATH = REPO_ROOT / "scripts" / "assemble_notebook.py"
@@ -85,6 +86,23 @@ def test_build_module_list_default_config_omits_metrics():
     ]
 
 
+def test_build_module_list_ultrack_omits_linker_and_includes_joint_module():
+    modules = assemble_notebook.build_module_list(_default_args(pipeline="ultrack"))
+
+    assert "tracking/base.py" not in modules
+    assert "tracking/hungarian.py" not in modules
+    assert "joint/ultrack_pipeline.py" in modules
+    assert modules.index("joint/ultrack_pipeline.py") > modules.index("pipeline.py")
+
+
+def test_build_module_list_ultrack_multi_hypothesis_inlines_each_segmenter():
+    args = assemble_notebook.parse_args(["--pipeline", "ultrack", "--segmenter", "blob", "--segmenter", "blob"])
+    modules = assemble_notebook.build_module_list(args)
+
+    assert modules.count("segmentation/base.py") == 1
+    assert modules.count("segmentation/blob.py") == 2
+
+
 def test_build_module_list_includes_metric_when_requested():
     modules = assemble_notebook.build_module_list(_default_args(include_metric="proxy"))
 
@@ -96,6 +114,14 @@ def test_prepare_module_source_strips_internal_imports():
 
     assert not _INTERNAL_IMPORT_RE.search(source)
     assert "class ClassicalBlobDetector" in source  # real content survives
+
+
+def test_prepare_module_source_ultrack_drops_cli_builder_symbols():
+    source = assemble_notebook.prepare_module_source("joint/ultrack_pipeline.py")
+
+    assert "UltrackPipelineCliConfig" not in source
+    assert "def build_ultrack_pipeline" not in source
+    assert "class UltrackPipeline" in source
 
 
 def test_prepare_module_source_pipeline_drops_excluded_symbols():
@@ -131,6 +157,7 @@ def test_prepare_module_source_pipeline_stays_valid_python():
         "tracking/hungarian.py",
         "pipeline.py",
         "submission.py",
+        "joint/ultrack_pipeline.py",
         "metrics/base.py",
         "metrics/proxy.py",
     ],
@@ -180,6 +207,19 @@ def test_build_notebook_bakes_in_segmenter_and_linker_names():
     combined_source = "\n".join(c["source"] for c in nb["cells"] if c["cell_type"] == "code")
     assert "SEGMENTER_NAME = 'blob'" in combined_source
     assert "LINKER_NAME = 'hungarian'" in combined_source
+    assert "PIPELINE_LABEL = 'blob+hungarian'" in combined_source
+
+
+def test_build_notebook_ultrack_bakes_in_multi_hypothesis_config():
+    args = assemble_notebook.parse_args(["--pipeline", "ultrack", "--segmenter", "blob", "--segmenter", "blob"])
+    nb = assemble_notebook.build_notebook(args)
+
+    combined_source = "\n".join(c["source"] for c in nb["cells"] if c["cell_type"] == "code")
+    assert "SEGMENTER_NAMES = ['blob', 'blob']" in combined_source
+    assert "ULTRACK_KWARGS = {}" in combined_source
+    assert "UltrackPipeline(" in combined_source
+    assert "LINKER_NAME" not in combined_source
+    assert "PIPELINE_LABEL = 'ultrack(blob+blob)'" in combined_source
 
 
 def test_parse_args_default_output_path_derives_from_date_and_component_names():
@@ -188,6 +228,14 @@ def test_parse_args_default_output_path_derives_from_date_and_component_names():
     args = assemble_notebook.parse_args(["--segmenter", "blob", "--linker", "hungarian"])
 
     assert args.out == f"submission_notebooks/submission_{today_str}_blob_hungarian.ipynb"
+
+
+def test_parse_args_ultrack_default_output_path():
+    today_str = date.today().strftime("%y%m%d")
+
+    args = assemble_notebook.parse_args(["--pipeline", "ultrack", "--segmenter", "blob"])
+
+    assert args.out == f"submission_notebooks/submission_{today_str}_ultrack_blob.ipynb"
 
 
 def test_parse_args_explicit_out_is_respected():
@@ -251,12 +299,21 @@ def test_diagnostics_cell_keyword_args_match_embryo_movie_load_signature():
 
 
 def test_build_pipeline_cell_keyword_args_match_composed_pipeline_signature():
-    source = assemble_notebook._build_pipeline_cell_source()
+    source = assemble_notebook._build_pipeline_cell_source(_default_args())
     used = assemble_notebook._call_keyword_args(source, "ComposedPipeline")
     real_params = set(inspect.signature(ComposedPipeline.__init__).parameters) - {"self"}
 
     assert used
     assert used <= real_params
+
+
+def test_build_ultrack_pipeline_cell_keyword_args_match_ultrack_pipeline_signature():
+    source = assemble_notebook._build_pipeline_cell_source(_default_args(pipeline="ultrack"))
+    used = assemble_notebook._call_keyword_args(source, "UltrackPipeline")
+    real_params = set(inspect.signature(UltrackPipeline.__init__).parameters) - {"self"}
+
+    assert used <= real_params
+    assert "UltrackPipeline(segmenters" in source.replace("\n", " ")
 
 
 def test_metric_cell_keyword_args_match_metric_score_signature():

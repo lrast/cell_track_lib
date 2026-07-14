@@ -1,13 +1,20 @@
-"""StarDist segmenter — documented but not installed (see notes/pipeline_basis.md).
+"""StarDist segmenter — optional heavy tier (see notes/pipeline_basis.md).
 
 StarDist's star-convex shape prior is a strong fit for the roughly
 round/oval nuclei in this dataset, but it depends on `tensorflow`, a second
 heavy DL framework alongside the `torch` already needed for Cellpose/
-Trackastra. It is registered here (so `SEGMENTERS` lists it and the intended
-config surface is clear) but left uninstalled for now; install it explicitly
-to use it.
+Trackastra. It's kept in its own opt-in extra (rather than bundled into the
+default `sota` tier) so installing the torch-based tools never forces a
+second framework onto anyone who doesn't want it; the import stays lazy so
+this module loads fine even when the extra isn't installed.
 
 Install with: `pip install -e .[stardist]` (adds `stardist` + `tensorflow`).
+
+macOS note: recent `tensorflow` (2.20+) and older `pyarrow` (<22, pulled in
+by `ultrack`/`traccuracy` in the lightweight tier) bundle incompatible
+protobuf/abseil builds and crash with `mutex lock failed: Invalid argument`
+if both end up imported in the same process. Installing this extra upgrades
+`pyarrow` to `>=22` for exactly this reason — see `readme.md`.
 """
 from __future__ import annotations
 

@@ -69,15 +69,6 @@ def test_stardist_construction_is_lazy():
     assert segmenter._model is None
 
 
-def test_stardist_get_model_raises_documented_install_hint():
-    """StarDist is a documented-but-uninstalled stub: this is the one call in this
-    file that's safe to make, since it fails fast on the missing import rather
-    than running any inference."""
-    segmenter = SEGMENTERS.create("stardist")
-    with pytest.raises(ImportError, match=r"pip install -e \.\[stardist\]"):
-        segmenter._get_model()
-
-
 @pytest.mark.skip(reason="requires a real Cellpose model forward pass — not run in this environment")
 def test_cellpose_segment_on_real_data():
     ...
@@ -88,6 +79,6 @@ def test_trackastra_link_on_real_data():
     ...
 
 
-@pytest.mark.skip(reason="requires stardist+tensorflow install and a real forward pass — not run in this environment")
+@pytest.mark.skip(reason="requires a real StarDist model forward pass — not run in this environment")
 def test_stardist_segment_on_real_data():
     ...
