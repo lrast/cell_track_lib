@@ -8,13 +8,14 @@ default `sota` tier) so installing the torch-based tools never forces a
 second framework onto anyone who doesn't want it; the import stays lazy so
 this module loads fine even when the extra isn't installed.
 
-Install with: `pip install -e .[stardist]` (adds `stardist` + `tensorflow`).
+Install with: `pip install -e .[stardist]` (adds `stardist` +
+`tensorflow>=2.16,<2.20`).
 
-macOS note: recent `tensorflow` (2.20+) and older `pyarrow` (<22, pulled in
-by `ultrack`/`traccuracy` in the lightweight tier) bundle incompatible
-protobuf/abseil builds and crash with `mutex lock failed: Invalid argument`
-if both end up imported in the same process. Installing this extra upgrades
-`pyarrow` to `>=22` for exactly this reason — see `readme.md`.
+macOS / co-install note: `tensorflow>=2.20` and older `pyarrow` (<22, pinned
+by `ultrack` in the lightweight tier) crash with
+`mutex lock failed: Invalid argument` if both load in one process. This extra
+caps tensorflow below 2.20 so it can share an env with ultrack; for TF 2.20+
+use a separate env — see `readme.md`.
 """
 from __future__ import annotations
 
@@ -27,7 +28,8 @@ from cell_tracking.types import Detections
 
 _STARDIST_INSTALL_HINT = (
     "StarDistSegmenter is a documented-but-uninstalled stub. Install with "
-    "`pip install -e .[stardist]` (adds `stardist` + `tensorflow`) to use it."
+    "`pip install -e .[stardist]` (adds `stardist` + `tensorflow>=2.16,<2.20`) "
+    "to use it."
 )
 
 

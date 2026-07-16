@@ -27,7 +27,8 @@ lightweight = [
     "laptrack",
     "motile",
     "btrack",
-    "ultrack",
+    # 0.7+ requires zarr>=3 (matches our core pin); 0.6.x needs zarr<3.
+    "ultrack>=0.7",
     "traccuracy",
     "py-ctcmetrics",
 ]
@@ -39,10 +40,10 @@ sota = [
     "trackastra",
 ]
 # Opt-in tier, not installed by default (see requirements-sota.txt / notes).
-# pyarrow>=22 works around a macOS crash: older pyarrow (pulled in by
-# ultrack/traccuracy above) and tensorflow>=2.20 bundle incompatible
-# protobuf/abseil builds that segfault if both get imported in one process.
-stardist = ["stardist", "tensorflow", "pyarrow>=22"]
+# Cap tensorflow below 2.20 so this extra can coexist with ultrack's
+# pyarrow>=16.1,<20 pin. tensorflow>=2.20 + pyarrow<22 crashes on macOS
+# (protobuf/abseil mutex); pyarrow>=22 would conflict with ultrack.
+stardist = ["stardist", "tensorflow>=2.16,<2.20"]
 napari = ["napari"]
 dev = ["pytest"]
 

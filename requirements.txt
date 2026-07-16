@@ -20,7 +20,7 @@ Pillow
 laptrack
 motile
 btrack
-ultrack
+ultrack>=0.7
 traccuracy
 py-ctcmetrics
 
