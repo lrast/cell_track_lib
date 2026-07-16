@@ -5,6 +5,7 @@ from cell_tracking.types import Detections, SegmentationHypotheses, TrackingGrap
 from cell_tracking.viz import (
     detections_to_napari_labels,
     detections_to_napari_points,
+    relabel_segmentation_by_tracks,
     tracking_graph_to_napari_points,
     tracking_graph_to_napari_tracks,
     view_pipeline_output,
@@ -23,6 +24,7 @@ __all__ = [
     "write_submission",
     "detections_to_napari_points",
     "detections_to_napari_labels",
+    "relabel_segmentation_by_tracks",
     "tracking_graph_to_napari_points",
     "tracking_graph_to_napari_tracks",
     "view_pipeline_output",

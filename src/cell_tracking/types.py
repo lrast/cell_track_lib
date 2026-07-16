@@ -225,18 +225,19 @@ class TrackingGraph:
         )
         return cls(nodes=nodes, edges=edges)
 
-    def to_napari_tracks(self) -> tuple[np.ndarray, dict[int, list[int]]]:
-        """Convert to the `(data, graph)` pair `napari.Viewer.add_tracks()` expects.
+    def napari_track_id_by_node(self) -> dict[int, int]:
+        """Map each `node_id` to its napari-compatible unbranched track id.
 
-        `data` is an `(N, 5)` array with columns `[track_id, t, z, y, x]`, one
-        row per node. Napari requires each `track_id` to trace a single
-        unbranched path through time, so a new id is minted for every node
-        right after a division (a parent with 2+ outgoing edges); `graph`
-        then maps each such new id to its parent track's id so napari can
-        still draw the lineage branch connecting them.
+        A cell keeps one id along a single path through time; a new id is
+        minted for every daughter right after a division (parent out-degree
+        > 1). Shared by `to_napari_tracks()` and segmentation relabeling in
+        `cell_tracking.viz`.
         """
+        return self._napari_track_assignment()[0]
+
+    def _napari_track_assignment(self) -> tuple[dict[int, int], dict[int, int]]:
         if self.nodes.empty:
-            return np.zeros((0, 5)), {}
+            return {}, {}
 
         digraph = self.to_networkx()
         out_degree = dict(digraph.out_degree())
@@ -263,6 +264,22 @@ class TrackingGraph:
             else:
                 track_id_by_node[node_id] = parent_track
 
+        return track_id_by_node, parent_track_of
+
+    def to_napari_tracks(self) -> tuple[np.ndarray, dict[int, list[int]]]:
+        """Convert to the `(data, graph)` pair `napari.Viewer.add_tracks()` expects.
+
+        `data` is an `(N, 5)` array with columns `[track_id, t, z, y, x]`, one
+        row per node. Napari requires each `track_id` to trace a single
+        unbranched path through time, so a new id is minted for every node
+        right after a division (a parent with 2+ outgoing edges); `graph`
+        then maps each such new id to its parent track's id so napari can
+        still draw the lineage branch connecting them.
+        """
+        if self.nodes.empty:
+            return np.zeros((0, 5)), {}
+
+        track_id_by_node, parent_track_of = self._napari_track_assignment()
         track_ids = self.nodes["node_id"].map(track_id_by_node)
         data = self.nodes.assign(track_id=track_ids)[["track_id", "t", "z", "y", "x"]].to_numpy(
             dtype=float

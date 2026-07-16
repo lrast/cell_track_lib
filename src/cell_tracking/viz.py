@@ -27,6 +27,8 @@ import numpy as np
 
 from cell_tracking.types import Detections, TrackingGraph
 
+_NODE_MATCH_TOL_VOX = 2.0
+
 
 def detections_to_napari_points(detections_by_frame: Sequence[Detections]) -> np.ndarray:
     """Stack per-frame `Detections` into an `(N, 4)` array of `(t, z, y, x)`.
@@ -46,12 +48,20 @@ def detections_to_napari_points(detections_by_frame: Sequence[Detections]) -> np
     return np.concatenate(rows, axis=0).astype(float)
 
 
-def detections_to_napari_labels(detections_by_frame: Sequence[Detections]) -> np.ndarray | None:
+def detections_to_napari_labels(
+    detections_by_frame: Sequence[Detections],
+    *,
+    tracking_graph: TrackingGraph | None = None,
+) -> np.ndarray | None:
     """Stack per-frame instance-mask `labels` into a `(T, Z, Y, X)` volume.
 
     Ready for `viewer.add_labels(labels, name="segmentation")`. Returns
     `None` if none of the frames carry a `labels` mask (e.g. the classical
     point-only blob detector) — plot `detections_to_napari_points()` instead.
+
+    When `tracking_graph` is given, per-frame local label ids are rewritten
+    to napari track ids so linked cells keep the same color across frames
+    (see `relabel_segmentation_by_tracks()`).
     """
     if not detections_by_frame or all(det.labels is None for det in detections_by_frame):
         return None
@@ -61,7 +71,81 @@ def detections_to_napari_labels(detections_by_frame: Sequence[Detections]) -> np
     for t, det in enumerate(detections_by_frame):
         if det.labels is not None:
             stack[t] = det.labels
+    if tracking_graph is not None:
+        stack = relabel_segmentation_by_tracks(stack, detections_by_frame, tracking_graph)
     return stack
+
+
+def _local_label_to_node_id(
+    graph: TrackingGraph,
+    detections_by_frame: Sequence[Detections],
+) -> dict[tuple[int, int], int]:
+    """Map `(frame_index, mask_label_value)` to `node_id` via mask centroids."""
+    from skimage.measure import regionprops
+
+    result: dict[tuple[int, int], int] = {}
+    if graph.nodes.empty:
+        return result
+
+    nodes_by_t = graph.nodes.groupby("t")
+    for t, det in enumerate(detections_by_frame):
+        if det.labels is None or det.labels.max() == 0:
+            continue
+        if t not in nodes_by_t.groups:
+            continue
+
+        frame_nodes = nodes_by_t.get_group(t)
+        node_positions = frame_nodes[["z", "y", "x"]].to_numpy()
+        node_ids = frame_nodes["node_id"].to_numpy()
+
+        candidates: list[tuple[float, int, int]] = []
+        for prop in regionprops(det.labels):
+            local_label = int(prop.label)
+            dists = np.linalg.norm(node_positions - np.asarray(prop.centroid), axis=1)
+            j = int(dists.argmin())
+            candidates.append((float(dists[j]), local_label, int(node_ids[j])))
+
+        candidates.sort(key=lambda item: item[0])
+        used_nodes: set[int] = set()
+        for dist, local_label, node_id in candidates:
+            if dist <= _NODE_MATCH_TOL_VOX and node_id not in used_nodes:
+                result[(t, local_label)] = node_id
+                used_nodes.add(node_id)
+
+    return result
+
+
+def relabel_segmentation_by_tracks(
+    labels: np.ndarray,
+    detections_by_frame: Sequence[Detections],
+    tracking_graph: TrackingGraph,
+) -> np.ndarray:
+    """Rewrite per-frame label ids to stable napari track ids.
+
+    Local mask label value at frame `t` is matched to a graph node via the
+    region's centroid, then mapped to `napari_track_id + 1` (0 stays
+    background). Labels with no matching graph node keep their original id.
+    """
+    label_to_node = _local_label_to_node_id(tracking_graph, detections_by_frame)
+    track_id_by_node = tracking_graph.napari_track_id_by_node()
+
+    out = labels.copy()
+    for t, det in enumerate(detections_by_frame):
+        if det.labels is None:
+            continue
+        max_label = int(out[t].max())
+        if max_label == 0:
+            continue
+        remap = np.arange(max_label + 1, dtype=np.int32)
+        for local_label in np.unique(det.labels):
+            local_label = int(local_label)
+            if local_label == 0:
+                continue
+            node_id = label_to_node.get((t, local_label))
+            if node_id is not None and node_id in track_id_by_node:
+                remap[local_label] = track_id_by_node[node_id] + 1
+        out[t] = remap[out[t]]
+    return out
 
 
 def tracking_graph_to_napari_tracks(graph: TrackingGraph) -> tuple[np.ndarray, dict[int, list[int]]]:
@@ -241,8 +325,10 @@ def view_pipeline_output(
     `recompute_positions_from_labels` only affects the points layer when no
     `tracking_graph` is given — once a graph exists, its own stored
     positions are what get shown. `ground_truth`'s points are always
-    graph-backed the same way. The `"segmentation"` labels layer (from
-    `detections_by_frame`) is unaffected either way.
+    graph-backed the same way. When both `detections_by_frame` and
+    `tracking_graph` are given, the `"segmentation"` labels layer is
+    relabeled by napari track id so linked cells keep the same color across
+    frames; pass only `detections_by_frame` to keep raw per-frame label ids.
 
     Requires napari (`pip install -e .[napari]`); imported lazily so the rest
     of this module works without it.
@@ -286,9 +372,11 @@ def view_pipeline_output(
         )
 
         if detections_by_frame is not None:
-            labels = detections_to_napari_labels(detections_by_frame)
+            labels = detections_to_napari_labels(
+                detections_by_frame, tracking_graph=tracking_graph
+            )
             if labels is not None:
-                viewer.add_labels(labels, name="segmentation")
+                viewer.add_labels(labels, name="segmentation", scale=point_scale)
 
     if tracking_graph is not None:
         data, track_graph = tracking_graph_to_napari_tracks(tracking_graph)

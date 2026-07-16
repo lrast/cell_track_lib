@@ -6,3 +6,4 @@ __pycache__/
 notebooks/*.gif
 .DS_Store
 *.egg-info/
+dist/

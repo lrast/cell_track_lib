@@ -18,6 +18,7 @@ from cell_tracking.types import Detections, TrackingGraph
 from cell_tracking.viz import (
     detections_to_napari_labels,
     detections_to_napari_points,
+    relabel_segmentation_by_tracks,
     tracking_graph_to_napari_points,
     tracking_graph_to_napari_tracks,
 )
@@ -281,3 +282,143 @@ def test_tracking_graph_to_napari_tracks_empty():
     data, track_graph = tracking_graph_to_napari_tracks(empty_graph)
     assert data.shape == (0, 5)
     assert track_graph == {}
+
+
+def test_relabel_segmentation_stable_across_frames():
+    shape = (4, 8, 8)
+    labels_t0 = np.zeros(shape, dtype=np.int32)
+    labels_t0[1, 2, 2] = 1
+    labels_t1 = np.zeros(shape, dtype=np.int32)
+    labels_t1[2, 3, 3] = 3  # same cell, but third of three detections at this frame
+
+    det_t0 = Detections(positions=[[1, 2, 2]], scores=[1.0], labels=labels_t0)
+    det_t1 = Detections(
+        positions=[[0, 0, 0], [0, 0, 1], [2, 3, 3]],
+        scores=[1.0, 1.0, 1.0],
+        labels=labels_t1,
+    )
+    detections = [det_t0, det_t1]
+
+    nodes = [
+        {"node_id": 0, "t": 0, "z": 1.0, "y": 2.0, "x": 2.0, "score": 1.0},
+        {"node_id": 1, "t": 1, "z": 0.0, "y": 0.0, "x": 0.0, "score": 1.0},
+        {"node_id": 2, "t": 1, "z": 0.0, "y": 0.0, "x": 1.0, "score": 1.0},
+        {"node_id": 3, "t": 1, "z": 2.0, "y": 3.0, "x": 3.0, "score": 1.0},
+    ]
+    edges = [
+        {"source_id": 0, "target_id": 3},
+        {"source_id": 1, "target_id": 2},
+    ]
+    graph = TrackingGraph(nodes=pd.DataFrame(nodes), edges=pd.DataFrame(edges))
+
+    relabeled = detections_to_napari_labels(detections, tracking_graph=graph)
+
+    assert relabeled[0, 1, 2, 2] == relabeled[1, 2, 3, 3] == 1
+
+
+def test_relabel_segmentation_splits_at_division():
+    shape = (4, 6, 6)
+    labels_t0 = np.zeros(shape, dtype=np.int32)
+    labels_t0[0, 0, 0] = 1
+    labels_t1 = np.zeros(shape, dtype=np.int32)
+    labels_t1[0, 0, 0] = 1
+    labels_t1[0, 1, 0] = 2
+
+    det_t0 = Detections(positions=[[0, 0, 0]], scores=[1.0], labels=labels_t0)
+    det_t1 = Detections(positions=[[0, 0, 0], [0, 1, 0]], scores=[1.0, 1.0], labels=labels_t1)
+    detections = [det_t0, det_t1]
+
+    nodes = [
+        {"node_id": 0, "t": 0, "z": 0.0, "y": 0.0, "x": 0.0, "score": 1.0},
+        {"node_id": 1, "t": 1, "z": 0.0, "y": 0.0, "x": 0.0, "score": 1.0},
+        {"node_id": 2, "t": 1, "z": 0.0, "y": 1.0, "x": 0.0, "score": 1.0},
+    ]
+    edges = [{"source_id": 0, "target_id": 1}, {"source_id": 0, "target_id": 2}]
+    graph = TrackingGraph(nodes=pd.DataFrame(nodes), edges=pd.DataFrame(edges))
+    track_id_by_node = graph.napari_track_id_by_node()
+
+    stack = detections_to_napari_labels(detections)
+    relabeled = relabel_segmentation_by_tracks(stack, detections, graph)
+
+    assert relabeled[0, 0, 0, 0] == track_id_by_node[0] + 1
+    assert relabeled[1, 0, 0, 0] == track_id_by_node[1] + 1
+    assert relabeled[1, 0, 1, 0] == track_id_by_node[2] + 1
+    assert relabeled[1, 0, 0, 0] != relabeled[1, 0, 1, 0]
+
+
+def test_relabel_segmentation_keeps_local_id_for_unlinked_detection():
+    shape = (4, 5, 5)
+    labels_t0 = np.zeros(shape, dtype=np.int32)
+    labels_t0[1, 2, 2] = 1
+    labels_t0[2, 3, 3] = 2
+
+    det_t0 = Detections(
+        positions=[[1, 2, 2], [2, 3, 3]],
+        scores=[1.0, 1.0],
+        labels=labels_t0,
+    )
+    graph = TrackingGraph(
+        nodes=pd.DataFrame(
+            [{"node_id": 0, "t": 0, "z": 1.0, "y": 2.0, "x": 2.0, "score": 1.0}]
+        )
+    )
+
+    stack = detections_to_napari_labels([det_t0])
+    relabeled = relabel_segmentation_by_tracks(stack, [det_t0], graph)
+
+    assert relabeled[0, 1, 2, 2] == 1
+    assert relabeled[0, 2, 3, 3] == 2
+
+
+def test_relabel_segmentation_handles_non_contiguous_label_ids():
+    shape = (4, 6, 6)
+    labels_t0 = np.zeros(shape, dtype=np.int32)
+    labels_t0[1, 1, 1] = 1
+    labels_t0[2, 2, 2] = 5
+    labels_t1 = np.zeros(shape, dtype=np.int32)
+    labels_t1[1, 1, 1] = 2
+    labels_t1[2, 2, 2] = 7
+
+    det_t0 = Detections.from_labels(labels_t0)
+    det_t1 = Detections.from_labels(labels_t1)
+    detections = [det_t0, det_t1]
+
+    nodes = [
+        {"node_id": 0, "t": 0, "z": 1.0, "y": 1.0, "x": 1.0, "score": 1.0},
+        {"node_id": 1, "t": 0, "z": 2.0, "y": 2.0, "x": 2.0, "score": 1.0},
+        {"node_id": 2, "t": 1, "z": 1.0, "y": 1.0, "x": 1.0, "score": 1.0},
+        {"node_id": 3, "t": 1, "z": 2.0, "y": 2.0, "x": 2.0, "score": 1.0},
+    ]
+    edges = [{"source_id": 0, "target_id": 2}, {"source_id": 1, "target_id": 3}]
+    graph = TrackingGraph(nodes=pd.DataFrame(nodes), edges=pd.DataFrame(edges))
+
+    relabeled = detections_to_napari_labels(detections, tracking_graph=graph)
+
+    assert relabeled[0, 1, 1, 1] == relabeled[1, 1, 1, 1]
+    assert relabeled[0, 2, 2, 2] == relabeled[1, 2, 2, 2]
+    assert relabeled[0, 1, 1, 1] != relabeled[0, 2, 2, 2]
+
+
+def test_relabel_segmentation_tolerates_centroid_offset():
+    shape = (4, 5, 5)
+    labels_t0 = np.zeros(shape, dtype=np.int32)
+    labels_t0[1, 2, 2] = 1
+    labels_t1 = np.zeros(shape, dtype=np.int32)
+    labels_t1[2, 3, 3] = 1
+
+    det_t0 = Detections(positions=[[1, 2, 2]], scores=[1.0], labels=labels_t0)
+    det_t1 = Detections(positions=[[2, 3, 3]], scores=[1.0], labels=labels_t1)
+    detections = [det_t0, det_t1]
+
+    nodes = pd.DataFrame(
+        [
+            {"node_id": 0, "t": 0, "z": 1.5, "y": 2.5, "x": 2.5, "score": 1.0},
+            {"node_id": 1, "t": 1, "z": 2.5, "y": 3.5, "x": 3.5, "score": 1.0},
+        ]
+    )
+    edges = pd.DataFrame([{"source_id": 0, "target_id": 1}])
+    graph = TrackingGraph(nodes=nodes, edges=edges)
+
+    relabeled = detections_to_napari_labels(detections, tracking_graph=graph)
+
+    assert relabeled[0, 1, 2, 2] == relabeled[1, 2, 3, 3] == 1

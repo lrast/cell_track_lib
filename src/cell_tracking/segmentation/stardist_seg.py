@@ -56,6 +56,7 @@ class StarDistSegmenter(Segmenter):
         return self._model
 
     def segment(self, volume: np.ndarray, *, scale_zyx: np.ndarray) -> Detections:
+        print('timepoint')
         model = self._get_model()
         labels, _details = model.predict_instances(
             volume / max(volume.max(), 1),
